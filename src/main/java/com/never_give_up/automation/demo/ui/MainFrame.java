@@ -471,12 +471,16 @@ public class MainFrame extends JFrame implements GameEngine.GameCallback {
 
         rbTcp.addActionListener(e -> {
             engine.setUseUdp(false);
+            // 传输层换协议头了，产线上的封装 / 拆包工位要跟着换
+            canvas.refreshTransportLayer();
             engine.resetSession();
             logToConsole("【切换】: 使用 TCP 模式");
         });
 
         rbUdp.addActionListener(e -> {
             engine.setUseUdp(true);
+            // 传输层换协议头了，产线上的封装 / 拆包工位要跟着换
+            canvas.refreshTransportLayer();
             engine.resetSession();
             logToConsole("【切换】: 使用 UDP 模式");
         });

@@ -1,10 +1,15 @@
-server:
-  port: 8080
+spring:
+  application:
+    name: automation
 
-risk:
-  assessment:
-    base-url: http://116.62.236.8:8010
-    api-key: your_service_api_key_here  # 替换为实际配置的 SERVICE_API_KEYS
+server:
+  port: 14598
+
+homeassistant:
+  # HomeAssistant 的 WebSocket 地址
+  ws-url: ws://homeassistant.local:8123/api/websocket
+  # Origin 头必须是 HomeAssistant 的 http 地址，HA 会用它做同源校验
+  origin: http://homeassistant.local:8123/
 
 logging:
   level:

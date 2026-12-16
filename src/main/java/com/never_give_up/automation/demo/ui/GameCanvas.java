@@ -1,10 +1,16 @@
 package com.never_give_up.automation.demo.ui;
 
 import com.never_give_up.automation.demo.config.NetworkConfig;
+import com.never_give_up.automation.demo.engine.ArmCycle;
+import com.never_give_up.automation.demo.engine.ArmFilter;
 import com.never_give_up.automation.demo.engine.GameEngine;
+import com.never_give_up.automation.demo.engine.HeaderStations;
+import com.never_give_up.automation.demo.engine.LineLayout;
 import com.never_give_up.automation.demo.engine.MapManager;
 import com.never_give_up.automation.demo.engine.Material;
 import com.never_give_up.automation.demo.engine.ProductionLine;
+import com.never_give_up.automation.demo.engine.StationRules;
+import com.never_give_up.automation.demo.engine.SupplyBelt;
 import com.never_give_up.automation.demo.winModel.DataPacket;
 import com.never_give_up.automation.demo.winModel.OreCart;
 
@@ -77,87 +83,33 @@ public class GameCanvas extends JPanel {
     /** 三种封装头的配色（与参考实现一致） */
     private static final Color TCP_COLOR = new Color(0x34, 0x98, 0xDB);
     private static final Color TCP_DARK = new Color(0x29, 0x80, 0xB9);
+    private static final Color UDP_COLOR = new Color(0xE0, 0x4F, 0x9C);
+    private static final Color UDP_DARK = new Color(0xC0, 0x3D, 0x83);
     private static final Color IP_COLOR = new Color(0x2E, 0xCC, 0x71);
     private static final Color IP_DARK = new Color(0x27, 0xAE, 0x60);
     private static final Color ETH_COLOR = new Color(0x9B, 0x59, 0xB6);
     private static final Color ETH_DARK = new Color(0x8E, 0x44, 0xAD);
 
-    /** 协议头的叠放顺序：TCP → IP → ETH */
-    private static final String[] LAYER_ORDER = {"TCP", "IP", "ETH"};
-
-    private static final int BELT_HALF_WIDTH = 18;
+    private static final int BELT_HALF_WIDTH = LineLayout.BELT_HALF_WIDTH;
     private static final double TEX_PERIOD = 42;
     /** 传送带纹理滚动速度（像素/毫秒），约 15 像素/帧 */
     private static final double TEX_SPEED = 0.45;
+    /** 标称帧时长（毫秒）：画布按 30 帧/秒推进 */
+    private static final double FRAME_MS = 33;
 
-    /** 供给传送带宽度 */
-    private static final int SUPPLY_BELT_W = 40;
-    /** 供给传送带长度 */
-    private static final int SUPPLY_BELT_LEN = 104;
-    /** 生成机 / 收纳箱尺寸 */
-    private static final int GEN_SIZE = 76;
-    /** 组装机尺寸 */
-    private static final int MACHINE_W = 76;
-    private static final int MACHINE_H = 56;
-    /** 组装机相对主干传送带的纵向偏移：机器摆在传送带外侧（上方） */
-    private static final int MACHINE_OFFSET = -76;
-    /** 组装机进料口相对主干中心的纵向距离（机器在传送带上方，进料口也在上方） */
-    private static final int MACHINE_MOUTH_DY = MACHINE_OFFSET + MACHINE_H / 2 - 8;
-    /** 机械臂两节长度 */
-    private static final double ARM_L1 = 78;
-    private static final double ARM_L2 = 78;
-    /** 协议头工位机械臂一个完整周期（毫秒） */
-    private static final long ARM_CYCLE_MS = 720;
-    /** 通用工位机械臂一个完整周期（毫秒）：每个节点都要过一遍，节奏要快 */
-    private static final long PROCESS_CYCLE_MS = 300;
-    /** 又取料又加工的工位（需求是协议头原料的普通节点）一个周期（毫秒） */
-    private static final long MIX_CYCLE_MS = 560;
-    /** 生成机出料间隔（毫秒）：比机械臂一个周期短，供给带上就会排队 */
-    private static final long GEN_INTERVAL = 320;
-    /** 供给带上允许同时排队的料块数 */
-    private static final int MAX_QUEUE = 4;
     /** 工件在工位上等机械臂的最长帧数（超时强制放行，避免产线卡死） */
     private static final int ARM_WAIT_LIMIT = 300;
-    /** 供给带上料块之间的间距 */
-    private static final double QUEUE_GAP = 30;
     /** 传送带上排队工件之间的间距 */
     private static final double SLOT_DIST = 38;
     /** 排队工件挪动速度（像素/帧） */
     private static final double QUEUE_MOVE_SPEED = 7;
-    /** 工件的净荷宽度 */
-    private static final int PAYLOAD_W = 40;
-    /** 工件上一个协议头块的宽度 */
-    private static final int HEAD_W = 14;
-    /** 工件净荷高度 */
-    private static final int PAYLOAD_H = 28;
 
     /** 工位类型：协议头工位（有专属供给带 / 回收箱） */
     private static final int KIND_HEADER = 0;
     /** 工位类型：通用加工工位（每个节点都有，机械臂抓工件进机加工） */
     private static final int KIND_PROCESS = 1;
 
-    /** 取料方式：机械臂去专属供给带取原料块，加工完钉到工件上 */
-    private static final int MODE_SEAL = 0;
-    /** 取料方式：机械臂从工件身上把原料块拆下来，丢进回收箱 */
-    private static final int MODE_STRIP = 1;
-    /** 取料方式：工件本身就是原料，机械臂把工件抓进机器加工再放回传送带 */
-    private static final int MODE_PROCESS = 2;
-    /** 取料方式：普通节点也要协议头原料——先去供给带取料送进机器，再把工件抓进机器加工 */
-    private static final int MODE_MIX = 3;
-
-    /**
-     * 头部产线定义：工位标签、协议层、是否为拆包工位。
-     * <p>封装发生在 T_CORE(TCP) / TX_IPH(IP) / ETH_TYPE(ETH)，
-     * 解封装发生在 RX_ETH / RX_IP / RX_TCP。</p>
-     */
-    private static final Object[][] FEEDER_DEFS = {
-            {"T_CORE", "TCP", Boolean.FALSE},
-            {"TX_IPH", "IP", Boolean.FALSE},
-            {"ETH_TYPE", "ETH", Boolean.FALSE},
-            {"RX_ETH", "ETH", Boolean.TRUE},
-            {"RX_IP", "IP", Boolean.TRUE},
-            {"RX_TCP", "TCP", Boolean.TRUE},
-    };
+    /** 传输层占位符：具体是 TCP 头还是 UDP 头，看当前运行模式 */
 
     private final GameEngine engine;
     private final MapManager mapManager;
@@ -201,22 +153,6 @@ public class GameCanvas extends JPanel {
     }
 
     /**
-     * 供给传送带上的一个料块。
-     * <p>一条带子只运输一种物料，料块自带物料属性，机械臂按筛选器取料。</p>
-     */
-    private static class SupplyItem {
-        /** 物料种类 */
-        final String material;
-        /** 在供给带上的 y 坐标 */
-        double y;
-
-        SupplyItem(String material, double y) {
-            this.material = material;
-            this.y = y;
-        }
-    }
-
-    /**
      * 一个工位：组装机 + 通用机械臂。
      * <p>协议头工位额外有一条专属供给带（生成机）或一个回收箱。</p>
      */
@@ -225,7 +161,7 @@ public class GameCanvas extends JPanel {
         String tag;
         /** 工位类型 */
         int kind;
-        /** 协议层：TCP / IP / ETH（仅协议头工位） */
+        /** 协议层：TCP / UDP / IP / ETH（仅协议头工位） */
         String layer;
         /** 是不是拆包工位（把头部从工件上取走） */
         boolean strip;
@@ -234,10 +170,8 @@ public class GameCanvas extends JPanel {
 
         /** 设备需求：机器要消耗的原料物料（机械臂按需求去对应传送带上取料） */
         String demand = Material.PAYLOAD;
-        /** 机械臂筛选器 · 白名单（留空 = 全部放行） */
-        final Set<String> whitelist = new LinkedHashSet<>();
-        /** 机械臂筛选器 · 黑名单 */
-        final Set<String> blacklist = new LinkedHashSet<>();
+        /** 机械臂筛选器（白名单 / 黑名单） */
+        final ArmFilter filter = new ArmFilter();
 
         /** 工位（主干上）坐标 */
         Point trunk;
@@ -250,20 +184,11 @@ public class GameCanvas extends JPanel {
         /** 组装机进料口 */
         Point mouth;
 
-        /** 供给传送带上沿 / 下沿（封装工位） */
-        Point supplyTop;
-        Point supplyBottom;
-        /** 供给带上的取件点 y */
-        double pickY;
-        /** 生成机中心（封装工位） */
-        Point generator;
+        /** 专属供给带 C1（封装工位才有；几何和物料都由产线模型管） */
+        SupplyBelt supplyBelt;
         /** 收纳箱中心（拆包工位） */
         Point bin;
 
-        /** 供给带上排队的料块（最前面的一块在最下） */
-        final List<SupplyItem> supplyItems = new ArrayList<>();
-        /** 上次出料时间 */
-        long genAt;
         /** 等待机械臂处理的工件（队首 = 下一个被加工的） */
         final Deque<DataPacket> waiting = new ArrayDeque<>();
 
@@ -335,31 +260,28 @@ public class GameCanvas extends JPanel {
      * 拆包工位要把工件身上的头拆下来，普通节点直接消耗工件本体。</p>
      */
     private void buildStations() {
+        boolean useUdp = engine != null && engine.isUseUdp();
         // 1. 协议头工位（封装 / 拆包）
-        for (Object[] def : FEEDER_DEFS) {
-            String station = (String) def[0];
-            String layer = (String) def[1];
-            boolean strip = (Boolean) def[2];
-
-            Point trunk = mapManager.findBuildingCoords(station);
+        for (HeaderStations.Def def : HeaderStations.all(useUdp)) {
+            Point trunk = mapManager.findBuildingCoords(def.tag);
             if (trunk == null) {
                 continue;
             }
 
             Station st = new Station();
-            st.tag = station;
+            st.tag = def.tag;
             st.kind = KIND_HEADER;
-            st.layer = layer;
-            st.strip = strip;
-            st.demand = layer;
-            st.color = colorOfLayer(layer);
-            st.dark = darkOfLayer(layer);
+            st.layer = def.layer;
+            st.strip = def.strip;
+            st.demand = st.layer;
+            st.color = colorOfLayer(st.layer);
+            st.dark = darkOfLayer(st.layer);
             setupGeometry(st, trunk);
             stationAtPos.put(posKey(trunk.x, trunk.y), st.tag);
 
-            if (strip) {
+            if (def.strip) {
                 // 拆包工位：组装机上方是收纳箱（回收下来的头部块丢这里）
-                st.bin = new Point(trunk.x, st.machine.y - GEN_SIZE - 6);
+                st.bin = new Point(trunk.x, st.machine.y - LineLayout.GEN_SIZE - 6);
             } else {
                 // 封装工位：组装机上方是专属供给传送带 C1，供给带顶端是生成机
                 ensureSupplyBelt(st);
@@ -394,15 +316,41 @@ public class GameCanvas extends JPanel {
         }
     }
 
+    /**
+     * 运行模式在 TCP / UDP 之间切换后，传输层的两个工位要换协议头。
+     * <p>封装工位的供给带也跟着换物料（一条带子只运一种物料）。</p>
+     */
+    public void refreshTransportLayer() {
+        boolean useUdp = engine != null && engine.isUseUdp();
+        String transport = Material.transportOf(useUdp);
+        ProductionLine line = mapManager.getProductionLine();
+        if (line != null) {
+            line.refreshTransportLayer(useUdp);
+        }
+        for (Station st : stations) {
+            if (st.kind != KIND_HEADER || !Material.isTransport(st.layer)) {
+                continue;
+            }
+            st.layer = transport;
+            st.demand = transport;
+            st.color = colorOfLayer(transport);
+            st.dark = darkOfLayer(transport);
+            if (st.supplyBelt != null) {
+                st.supplyBelt.setMaterial(transport);
+            }
+        }
+    }
+
     /** 给工位装一条专属供给带 C1（一条带子只运一种物料） */
     private void ensureSupplyBelt(Station st) {
-        if (st.supplyBottom != null) {
+        if (st.supplyBelt != null) {
             return;
         }
-        st.supplyBottom = new Point(st.trunk.x, st.machine.y - MACHINE_H / 2 - 4);
-        st.supplyTop = new Point(st.trunk.x, st.supplyBottom.y - SUPPLY_BELT_LEN);
-        st.generator = new Point(st.trunk.x, st.supplyTop.y - GEN_SIZE / 2 - 2);
-        st.pickY = st.supplyBottom.y - 16;
+        ProductionLine line = mapManager.getProductionLine();
+        if (line == null) {
+            return;
+        }
+        st.supplyBelt = line.supplyBeltFor(st.tag, st.demand);
     }
 
     /** 工位坐标索引的 key */
@@ -414,12 +362,12 @@ public class GameCanvas extends JPanel {
     private void setupGeometry(Station st, Point trunk) {
         st.trunk = trunk;
         // 组装机摆在主干传送带的外侧（上方），传送带从机器下方经过
-        st.machine = new Point(trunk.x, trunk.y + MACHINE_OFFSET);
+        st.machine = new Point(trunk.x, trunk.y + LineLayout.MACHINE_OFFSET);
         // 机械臂底座：紧挨着组装机右侧（离本工位近一点，别跟隔壁工位混在一起）
-        st.armBase = new Point(trunk.x + 66, st.machine.y - 24);
-        st.home = new Point(trunk.x + 30, st.machine.y - 78);
+        st.armBase = new Point(trunk.x + LineLayout.ARM_BASE_DX, st.machine.y + LineLayout.ARM_BASE_DY);
+        st.home = new Point(trunk.x + LineLayout.ARM_HOME_DX, st.machine.y + LineLayout.ARM_HOME_DY);
         // 进料口：机器下沿正对传送带
-        st.mouth = new Point(trunk.x, trunk.y + MACHINE_MOUTH_DY);
+        st.mouth = new Point(trunk.x, trunk.y + LineLayout.MACHINE_MOUTH_DY);
         // 排队方向默认往回退（上游方向的反向）
         double[] up = mapManager.getProductionLine() == null ? null
                 : mapManager.getProductionLine().getUpstreamDir(st.tag);
@@ -431,9 +379,11 @@ public class GameCanvas extends JPanel {
 
     private static Color colorOfLayer(String layer) {
         switch (layer) {
-            case "TCP":
+            case Material.TCP:
                 return TCP_COLOR;
-            case "IP":
+            case Material.UDP:
+                return UDP_COLOR;
+            case Material.IP:
                 return IP_COLOR;
             default:
                 return ETH_COLOR;
@@ -442,9 +392,11 @@ public class GameCanvas extends JPanel {
 
     private static Color darkOfLayer(String layer) {
         switch (layer) {
-            case "TCP":
+            case Material.TCP:
                 return TCP_DARK;
-            case "IP":
+            case Material.UDP:
+                return UDP_DARK;
+            case Material.IP:
                 return IP_DARK;
             default:
                 return ETH_DARK;
@@ -544,20 +496,21 @@ public class GameCanvas extends JPanel {
             }
         }
         // 需求变了，带上原有的料块就不合用了，清掉重新生产
-        st.supplyItems.clear();
-        st.genAt = 0;
+        if (st.supplyBelt != null) {
+            st.supplyBelt.setMaterial(material);
+        }
     }
 
     /** 机械臂筛选器 · 白名单（留空 = 全部放行） */
     public Set<String> getStationWhitelist(String tag) {
         Station st = stationFor(tag);
-        return st == null ? new LinkedHashSet<>() : new LinkedHashSet<>(st.whitelist);
+        return st == null ? new LinkedHashSet<>() : new LinkedHashSet<>(st.filter.getWhitelist());
     }
 
     /** 机械臂筛选器 · 黑名单 */
     public Set<String> getStationBlacklist(String tag) {
         Station st = stationFor(tag);
-        return st == null ? new LinkedHashSet<>() : new LinkedHashSet<>(st.blacklist);
+        return st == null ? new LinkedHashSet<>() : new LinkedHashSet<>(st.filter.getBlacklist());
     }
 
     /**
@@ -571,14 +524,7 @@ public class GameCanvas extends JPanel {
         if (st == null) {
             return;
         }
-        st.whitelist.clear();
-        st.blacklist.clear();
-        if (whitelist != null) {
-            st.whitelist.addAll(whitelist);
-        }
-        if (blacklist != null) {
-            st.blacklist.addAll(blacklist);
-        }
+        st.filter.set(whitelist, blacklist);
     }
 
     /** 清掉筛选器，恢复成「来什么取什么」 */
@@ -604,17 +550,19 @@ public class GameCanvas extends JPanel {
      */
     public int getSupplyBacklog(String tag) {
         Station st = stationFor(tag);
-        return st == null ? 0 : st.supplyItems.size();
+        return st == null || st.supplyBelt == null ? 0 : st.supplyBelt.backlog();
+    }
+
+    /**
+     * 某工位的供给带运的是哪种物料（一条带子只运一种物料）。
+     */
+    public String getSupplyBeltMaterial(String tag) {
+        Station st = stationFor(tag);
+        return st == null || st.supplyBelt == null ? null : st.supplyBelt.getMaterial();
     }
 
     private static boolean accepts(Station st, String material) {
-        if (material == null) {
-            return false;
-        }
-        if (!st.whitelist.isEmpty() && !st.whitelist.contains(material)) {
-            return false;
-        }
-        return !st.blacklist.contains(material);
+        return st.filter.accepts(material);
     }
 
     /**
@@ -633,7 +581,7 @@ public class GameCanvas extends JPanel {
         Point pos = mapManager.findBuildingCoords(tag);
         if (pos != null) {
             // 火花在传送带外侧的机器上飞
-            Point machinePos = isOnLine(tag) ? new Point(pos.x, pos.y + MACHINE_OFFSET) : pos;
+            Point machinePos = isOnLine(tag) ? new Point(pos.x, pos.y + LineLayout.MACHINE_OFFSET) : pos;
             for (int i = 0; i < 6; i++) {
                 Spark s = new Spark();
                 s.x = machinePos.x + (Math.random() - 0.5) * 30;
@@ -653,12 +601,12 @@ public class GameCanvas extends JPanel {
         // 同一个工位只操作一次：工件路过这个节点就由这台机械臂加工一遍
         Set<String> visited = handledStations.computeIfAbsent(packet.getCartId(),
                 k -> new LinkedHashSet<>());
-        if (visited.contains(tag)) {
+        if (StationRules.alreadyHandled(visited, tag)) {
             return;
         }
         visited.add(tag);
         // 筛选器把这种物料挡掉了：这台设备不收，工件直接过站
-        if (!accepts(st, st.demand)) {
+        if (!StationRules.acceptsDemand(st.filter, st.demand)) {
             return;
         }
         // 已经排过队就不重复入队
@@ -669,11 +617,8 @@ public class GameCanvas extends JPanel {
         }
         if (st.kind == KIND_HEADER) {
             Set<String> layers = layersOf(packet);
-            boolean applicable = st.strip
-                    // 拆包：工件身上确实带着这一层才需要拆
-                    ? layers.contains(st.layer)
-                    // 封装：协议栈里有这一层、但工件上还没装上
-                    : (hasLayer(packet, st.layer) && !layers.contains(st.layer));
+            boolean applicable = StationRules.layerApplicable(st.strip, st.layer,
+                    layers, hasLayer(packet, st.layer));
             if (!applicable) {
                 return;
             }
@@ -702,17 +647,7 @@ public class GameCanvas extends JPanel {
     }
 
     private static boolean hasLayer(DataPacket packet, String layer) {
-        if (packet == null) {
-            return false;
-        }
-        switch (layer) {
-            case "TCP":
-                return packet.isHasTcp();
-            case "IP":
-                return packet.isHasIp();
-            default:
-                return packet.isHasEther();
-        }
+        return Material.hasOnPacket(packet, layer);
     }
 
     /** 该工位是否在主干传送带上（决定机器是否摆在传送带外侧） */
@@ -762,8 +697,8 @@ public class GameCanvas extends JPanel {
         // 每个工位：供给带出料 + 机械臂开工 + 排队工件就位
         carriedPos.clear();
         for (Station st : stations) {
-            if (st.supplyBottom != null) {
-                advanceSupply(st, now);
+            if (st.supplyBelt != null) {
+                st.supplyBelt.tick(now, FRAME_MS);
             }
             updateCycle(st, now);
             // 先把排队的工件挪到位，机械臂才好抓
@@ -802,40 +737,6 @@ public class GameCanvas extends JPanel {
     }
 
     /**
-     * 供给传送带：生成机不断出料，料块顺着带子往下走。
-     * <p>一条带子只运输一种物料，生成机只生产这条带子对应的原料；
-     * 机械臂来不及取（或者被筛选器挡掉）时，料块就在带上排队。</p>
-     */
-    private void advanceSupply(Station f, long now) {
-        if (f.supplyBottom == null) {
-            return;
-        }
-        if (f.genAt == 0) {
-            f.genAt = now;
-        }
-        // 生成机出料
-        while (now - f.genAt >= GEN_INTERVAL) {
-            f.genAt += GEN_INTERVAL;
-            double last = f.supplyItems.isEmpty() ? Double.MAX_VALUE
-                    : f.supplyItems.get(f.supplyItems.size() - 1).y;
-            if (f.supplyItems.size() < MAX_QUEUE && last > f.supplyTop.y + 46) {
-                f.supplyItems.add(new SupplyItem(f.demand, f.supplyTop.y + 18.0));
-            }
-        }
-        // 传送带把料块往下送：最前面的一块停在取件点，后面的依次排在他后面
-        double step = 0.32 * 33;
-        for (int i = 0; i < f.supplyItems.size(); i++) {
-            SupplyItem item = f.supplyItems.get(i);
-            double limit = (i == 0) ? f.pickY : f.supplyItems.get(i - 1).y - QUEUE_GAP;
-            double y = item.y;
-            if (y < limit) {
-                y = Math.min(limit, y + step);
-            }
-            item.y = y;
-        }
-    }
-
-    /**
      * 机械臂一轮动作的关键节点推进（与帧率无关）。
      * <p>抓取、钉头这些动作即使某一帧掉帧越过关键点，也一定会执行到。</p>
      */
@@ -843,33 +744,33 @@ public class GameCanvas extends JPanel {
         if (st.cycleStart <= 0) {
             return;
         }
-        double u = (now - st.cycleStart) / (double) cycleMs(st);
-        int mode = modeOf(st);
-        if (mode == MODE_STRIP) {
+        ArmCycle.Mode mode = modeOf(st);
+        double u = ArmCycle.progress(st.cycleStart, now, mode);
+        if (mode == ArmCycle.Mode.STRIP) {
             // 拆包：机械臂先从工件上把头部抓走，再把头丢进回收箱，最后放行工件
-            if (u >= 0.14 && !st.grabbed) {
+            if (ArmCycle.passed(u, ArmCycle.grabAt(mode)) && !st.grabbed) {
                 st.grabbed = true;
                 applyGrab(st);
             }
-            if (u >= 0.80 && !st.released) {
+            if (ArmCycle.passed(u, ArmCycle.releaseAt(mode)) && !st.released) {
                 st.released = true;
                 if (st.packet != null) {
                     st.packet.releaseFromArm();
                 }
             }
-        } else if (mode == MODE_SEAL) {
+        } else if (mode == ArmCycle.Mode.SEAL) {
             // 封装：机械臂把原料块钉到工件尾部之后才放行
-            if (u >= 0.80 && !st.released) {
+            if (ArmCycle.passed(u, ArmCycle.releaseAt(mode)) && !st.released) {
                 st.released = true;
                 applyRelease(st);
             }
-        } else if (mode == MODE_MIX) {
+        } else if (mode == ArmCycle.Mode.MIX) {
             // 又要原料又要加工：先把原料块送进机器，再把工件抓进机器加工，最后放行
-            if (u >= 0.27 && !st.grabbed) {
+            if (ArmCycle.passed(u, ArmCycle.grabAt(mode)) && !st.grabbed) {
                 st.grabbed = true;
                 stampLayer(st);
             }
-            if (u >= 0.75 && !st.released) {
+            if (ArmCycle.passed(u, ArmCycle.releaseAt(mode)) && !st.released) {
                 st.released = true;
                 if (st.packet != null) {
                     st.packet.setX(st.outPoint.x);
@@ -879,7 +780,7 @@ public class GameCanvas extends JPanel {
             }
         } else {
             // 通用工位：工件被机械臂放回传送带上之后才能继续往前走
-            if (u >= 0.74 && !st.released) {
+            if (ArmCycle.passed(u, ArmCycle.releaseAt(mode)) && !st.released) {
                 st.released = true;
                 if (st.packet != null) {
                     // 工件必须精确回到工位坐标，传送带才能接着把它带走
@@ -922,16 +823,9 @@ public class GameCanvas extends JPanel {
         }
         // 工件已经离开工位（等太久被放行了，或者已经走过去了）：机械臂来不及，
         // 这一层协议头直接补上/拆掉，保证工件身上的头始终是对的
-        boolean stale = !packet.isWaitingForArm();
-        if (!stale && st.kind == KIND_HEADER) {
-            // 协议头工位必须是「抵达」才动手
-            stale = !st.tag.equals(packet.getCurrentTag());
-        }
-        if (!stale) {
-            // 已经走远了（不是排队的后退），机械臂够不着
-            stale = distanceTo(packet.getX(), packet.getY(), st.trunk.x, st.trunk.y)
-                    > SLOT_DIST * (MAX_QUEUE + 3);
-        }
+        boolean stale = StationRules.isStale(st.tag, st.kind == KIND_HEADER, packet,
+                distanceTo(packet.getX(), packet.getY(), st.trunk.x, st.trunk.y),
+                SLOT_DIST * (SupplyBelt.MAX_QUEUE + 3));
         if (stale) {
             st.waiting.poll();
             if (st.kind == KIND_HEADER) {
@@ -943,16 +837,16 @@ public class GameCanvas extends JPanel {
         if (distanceTo(packet.getX(), packet.getY(), st.trunk.x, st.trunk.y) > 3) {
             return;
         }
-        int mode = modeOf(st);
+        ArmCycle.Mode mode = modeOf(st);
         // 机械臂要取的原料块（供给带上按筛选器挑）
-        SupplyItem picked = null;
-        if (mode == MODE_STRIP) {
+        SupplyBelt.Block picked = null;
+        if (mode == ArmCycle.Mode.STRIP) {
             // 拆包：料块就在工件身上，直接抓
             if (!layersOf(packet).contains(st.layer)) {
                 st.waiting.poll();
                 return;
             }
-        } else if (mode == MODE_SEAL || mode == MODE_MIX) {
+        } else if (mode == ArmCycle.Mode.SEAL || mode == ArmCycle.Mode.MIX) {
             // 封装 / 取料：得等供给带把料送到取件点，且要过筛选器
             picked = pickSupplyItem(st);
             if (picked == null) {
@@ -966,19 +860,19 @@ public class GameCanvas extends JPanel {
         st.grabbed = false;
         st.released = false;
 
-        if (mode == MODE_STRIP) {
+        if (mode == ArmCycle.Mode.STRIP) {
             // 从工件身上抓走头部块
             st.pickPoint = new Point((int) Math.round(packet.getX() + layerOffset(packet, st.layer)),
                     (int) Math.round(packet.getY()));
             st.outPoint = new Point(st.bin.x, st.bin.y);
-        } else if (mode == MODE_SEAL) {
+        } else if (mode == ArmCycle.Mode.SEAL) {
             // 从供给带上抓起料块，加工完钉到主干上的工件尾部
-            st.pickPoint = new Point(st.trunk.x, (int) Math.round(picked.y));
+            st.pickPoint = new Point(st.trunk.x, (int) Math.round(picked.getY()));
             st.outPoint = new Point((int) Math.round(packet.getX() + layerOffset(packet, st.layer)),
                     (int) Math.round(packet.getY()));
-        } else if (mode == MODE_MIX) {
+        } else if (mode == ArmCycle.Mode.MIX) {
             // 先去供给带取原料块，再把工件抓进机器加工
-            st.pickPoint = new Point(st.trunk.x, (int) Math.round(picked.y));
+            st.pickPoint = new Point(st.trunk.x, (int) Math.round(picked.getY()));
             st.outPoint = new Point(st.trunk.x, st.trunk.y);
         } else {
             // 通用工位：把工件从传送带上抓起来，送进机器加工，再放回传送带
@@ -994,21 +888,11 @@ public class GameCanvas extends JPanel {
      *
      * @return 挑中的料块；没有合适的就返回 null
      */
-    private SupplyItem pickSupplyItem(Station st) {
-        if (st.supplyBottom == null) {
+    private SupplyBelt.Block pickSupplyItem(Station st) {
+        if (st.supplyBelt == null) {
             return null;
         }
-        for (int i = 0; i < st.supplyItems.size(); i++) {
-            SupplyItem item = st.supplyItems.get(i);
-            if (!accepts(st, item.material)) {
-                continue;
-            }
-            if (item.y >= st.pickY - 0.5) {
-                st.supplyItems.remove(i);
-                return item;
-            }
-        }
-        return null;
+        return st.supplyBelt.pick(st.filter);
     }
 
     /**
@@ -1084,11 +968,11 @@ public class GameCanvas extends JPanel {
         boolean blockHidden = false;
         boolean work = false;
         boolean workHidden = false;
-        int mode = modeOf(st);
+        ArmCycle.Mode mode = modeOf(st);
         if (u <= 0) {
             x = st.home.x;
             y = st.home.y;
-        } else if (mode == MODE_PROCESS) {
+        } else if (mode == ArmCycle.Mode.PROCESS) {
             Point pick = st.pickPoint;
             Point mouth = st.mouth;
             Point out = st.outPoint;
@@ -1115,7 +999,7 @@ public class GameCanvas extends JPanel {
             grip = u >= 0.14 && u < 0.74;
             work = grip;
             workHidden = u >= 0.30 && u < 0.58;
-        } else if (mode == MODE_MIX) {
+        } else if (mode == ArmCycle.Mode.MIX) {
             Point supply = st.pickPoint;
             Point mouth = st.mouth;
             Point trunk = new Point(st.trunk.x, st.trunk.y);
@@ -1498,16 +1382,17 @@ public class GameCanvas extends JPanel {
     /** 每种物料一条专属供给带，把料从生成机送到组装机旁待取 */
     private void drawSupplyBelts(Graphics2D g2) {
         for (Station f : stations) {
-            if (f.supplyBottom == null) {
+            SupplyBelt belt = f.supplyBelt;
+            if (belt == null) {
                 continue;
             }
-            int x = f.supplyTop.x;
-            int top = f.supplyTop.y;
-            int bottom = f.supplyBottom.y;
+            int x = belt.getTop().x;
+            int top = belt.getTop().y;
+            int bottom = belt.getBottom().y;
 
-            g2.setPaint(new GradientPaint(x - SUPPLY_BELT_W / 2, 0, BELT_TOP,
-                    x + SUPPLY_BELT_W / 2, 0, BELT_BOTTOM));
-            g2.fillRoundRect(x - SUPPLY_BELT_W / 2, top, SUPPLY_BELT_W, bottom - top, 8, 8);
+            g2.setPaint(new GradientPaint(x - LineLayout.SUPPLY_BELT_W / 2, 0, BELT_TOP,
+                    x + LineLayout.SUPPLY_BELT_W / 2, 0, BELT_BOTTOM));
+            g2.fillRoundRect(x - LineLayout.SUPPLY_BELT_W / 2, top, LineLayout.SUPPLY_BELT_W, bottom - top, 8, 8);
 
             // 横向滚动纹理（料块往下的方向）
             g2.setColor(new Color(BELT_TEX.getRed(), BELT_TEX.getGreen(), BELT_TEX.getBlue(), 95));
@@ -1515,13 +1400,13 @@ public class GameCanvas extends JPanel {
             double offset = (animTime * TEX_SPEED * 1.4) % 16;
             for (double y = top - 16; y < bottom + 16; y += 16) {
                 double sy = y + offset;
-                g2.drawLine(x - SUPPLY_BELT_W / 2 + 2, (int) sy, x + SUPPLY_BELT_W / 2 - 2, (int) sy);
+                g2.drawLine(x - LineLayout.SUPPLY_BELT_W / 2 + 2, (int) sy, x + LineLayout.SUPPLY_BELT_W / 2 - 2, (int) sy);
             }
 
             g2.setColor(BELT_RAIL);
             g2.setStroke(new BasicStroke(2f));
-            g2.drawLine(x - SUPPLY_BELT_W / 2, top, x - SUPPLY_BELT_W / 2, bottom);
-            g2.drawLine(x + SUPPLY_BELT_W / 2, top, x + SUPPLY_BELT_W / 2, bottom);
+            g2.drawLine(x - LineLayout.SUPPLY_BELT_W / 2, top, x - LineLayout.SUPPLY_BELT_W / 2, bottom);
+            g2.drawLine(x + LineLayout.SUPPLY_BELT_W / 2, top, x + LineLayout.SUPPLY_BELT_W / 2, bottom);
 
             // 供给带的流向箭头（朝下，指向组装机）
             g2.setColor(new Color(0x95, 0xA5, 0xA6, 130));
@@ -1534,8 +1419,8 @@ public class GameCanvas extends JPanel {
             // 供给带编号：一条带子只运输一种物料
             g2.setFont(new Font("微软雅黑", Font.BOLD, 9));
             g2.setColor(f.dark);
-            String label = Material.displayName(f.demand) + " 供给带";
-            g2.drawString(label, x + SUPPLY_BELT_W / 2 + 6, top + 14);
+            String label = Material.displayName(belt.getMaterial()) + " 供给带";
+            g2.drawString(label, x + LineLayout.SUPPLY_BELT_W / 2 + 6, top + 14);
         }
     }
 
@@ -1586,7 +1471,7 @@ public class GameCanvas extends JPanel {
 
         // 传送带上的工位 → 机器搬到传送带上方（外侧），并用滑槽连回传送带
         double mx = cx;
-        double my = onLine ? cy + MACHINE_OFFSET : cy;
+        double my = onLine ? cy + LineLayout.MACHINE_OFFSET : cy;
 
         Long busyUntil = machineBusyUntil.get(tag);
         boolean busy = busyUntil != null && now < busyUntil;
@@ -1608,7 +1493,7 @@ public class GameCanvas extends JPanel {
         BuildingZone zone = mapManager.getZoneForBuilding(tag);
         Color accent = zone != null ? zone.borderColor : new Color(0x63, 0x6E, 0x72);
 
-        int w = MACHINE_W, h = MACHINE_H;
+        int w = LineLayout.MACHINE_W, h = LineLayout.MACHINE_H;
         int x = (int) mx - w / 2;
         int y = (int) my - h / 2;
 
@@ -1701,7 +1586,7 @@ public class GameCanvas extends JPanel {
         g2.drawString(text, x + 4, y + 10);
 
         // 筛选器状态
-        if (!st.whitelist.isEmpty() || !st.blacklist.isEmpty()) {
+        if (st.filter.isActive()) {
             int fx = x + cw + 3;
             g2.setColor(BUSY_ORANGE);
             g2.fillRoundRect(fx, y, 15, 13, 4, 4);
@@ -1722,20 +1607,9 @@ public class GameCanvas extends JPanel {
 
     /** 机械臂动作进度（0 表示空闲，>0 表示进行中） */
     private double stationProgress(Station st, long now) {
-        if (st.cycleStart <= 0) {
-            return 0;
-        }
-        double u = (now - st.cycleStart) / (double) cycleMs(st);
+        // 画姿态用：动作结束后进度归零，机械臂回到待机姿态
+        double u = ArmCycle.progress(st.cycleStart, now, modeOf(st));
         return u > 1 ? 0 : u;
-    }
-
-    /** 一个动作周期的时长 */
-    private long cycleMs(Station st) {
-        int mode = modeOf(st);
-        if (mode == MODE_PROCESS) {
-            return PROCESS_CYCLE_MS;
-        }
-        return mode == MODE_MIX ? MIX_CYCLE_MS : ARM_CYCLE_MS;
     }
 
     /**
@@ -1744,11 +1618,9 @@ public class GameCanvas extends JPanel {
      * 普通节点默认消耗工件本体，用户把需求改成协议头原料后，
      * 它就先去供给带取料送进机器，再把工件抓进机器加工。</p>
      */
-    private static int modeOf(Station st) {
-        if (st.kind == KIND_HEADER) {
-            return st.strip ? MODE_STRIP : MODE_SEAL;
-        }
-        return Material.isHeader(st.demand) ? MODE_MIX : MODE_PROCESS;
+    private static ArmCycle.Mode modeOf(Station st) {
+        return ArmCycle.modeOf(st.kind == KIND_HEADER ? ArmCycle.Kind.HEADER : ArmCycle.Kind.PROCESS,
+                st.strip, st.demand);
     }
 
     // ===================== 生成机 / 收纳箱 / 排队料块 =====================
@@ -1759,13 +1631,13 @@ public class GameCanvas extends JPanel {
             if (f.bin != null) {
                 drawBin(g2, f);
             }
-            if (f.supplyBottom == null) {
+            if (f.supplyBelt == null) {
                 continue;
             }
             drawGenerator(g2, f, now);
             // 供给带上排队的料块
-            for (SupplyItem item : f.supplyItems) {
-                drawHeaderBlock(g2, f.supplyTop.x, item.y, f);
+            for (SupplyBelt.Block item : f.supplyBelt.getBlocks()) {
+                drawHeaderBlock(g2, f.supplyBelt.getTop().x, item.getY(), f);
             }
         }
     }
@@ -1774,8 +1646,8 @@ public class GameCanvas extends JPanel {
     private void drawBin(Graphics2D g2, Station f) {
         int mx = f.bin.x;
         int my = f.bin.y;
-        int x = mx - GEN_SIZE / 2;
-        int y = my - GEN_SIZE / 2;
+        int x = mx - LineLayout.GEN_SIZE / 2;
+        int y = my - LineLayout.GEN_SIZE / 2;
 
         g2.setFont(new Font("微软雅黑", Font.BOLD, 11));
         g2.setColor(f.dark);
@@ -1783,23 +1655,23 @@ public class GameCanvas extends JPanel {
         FontMetrics fm = g2.getFontMetrics();
         g2.drawString(title, mx - fm.stringWidth(title) / 2, y - 10);
 
-        g2.setPaint(new GradientPaint(0, y, BIN_COLOR, 0, y + GEN_SIZE, MACHINE_BOTTOM));
-        g2.fillRoundRect(x, y, GEN_SIZE, GEN_SIZE, 6, 6);
+        g2.setPaint(new GradientPaint(0, y, BIN_COLOR, 0, y + LineLayout.GEN_SIZE, MACHINE_BOTTOM));
+        g2.fillRoundRect(x, y, LineLayout.GEN_SIZE, LineLayout.GEN_SIZE, 6, 6);
         g2.setColor(MACHINE_STROKE);
         g2.setStroke(new BasicStroke(2f));
-        g2.drawRoundRect(x, y, GEN_SIZE, GEN_SIZE, 6, 6);
+        g2.drawRoundRect(x, y, LineLayout.GEN_SIZE, LineLayout.GEN_SIZE, 6, 6);
         g2.setColor(f.color);
-        g2.fillRoundRect(x + 14, y + 16, GEN_SIZE - 28, GEN_SIZE - 32, 4, 4);
+        g2.fillRoundRect(x + 14, y + 16, LineLayout.GEN_SIZE - 28, LineLayout.GEN_SIZE - 32, 4, 4);
         g2.setColor(f.dark);
         g2.fillOval(mx - 4, y - 9, 8, 8);
     }
 
     /** 供给带顶端的生成机：源源不断地生产头部块 */
     private void drawGenerator(Graphics2D g2, Station f, long now) {
-        int mx = f.generator.x;
-        int my = f.generator.y;
-        int x = mx - GEN_SIZE / 2;
-        int y = my - GEN_SIZE / 2;
+        int mx = f.supplyBelt.getGenerator().x;
+        int my = f.supplyBelt.getGenerator().y;
+        int x = mx - LineLayout.GEN_SIZE / 2;
+        int y = my - LineLayout.GEN_SIZE / 2;
 
         g2.setFont(new Font("微软雅黑", Font.BOLD, 11));
         g2.setColor(f.dark);
@@ -1808,18 +1680,18 @@ public class GameCanvas extends JPanel {
         g2.drawString(title, mx - fm.stringWidth(title) / 2, y - 12);
 
         // 机壳
-        g2.setPaint(new GradientPaint(0, y, MACHINE_TOP, 0, y + GEN_SIZE, MACHINE_BOTTOM));
-        g2.fillRoundRect(x, y, GEN_SIZE, GEN_SIZE, 6, 6);
+        g2.setPaint(new GradientPaint(0, y, MACHINE_TOP, 0, y + LineLayout.GEN_SIZE, MACHINE_BOTTOM));
+        g2.fillRoundRect(x, y, LineLayout.GEN_SIZE, LineLayout.GEN_SIZE, 6, 6);
         g2.setColor(MACHINE_STROKE);
         g2.setStroke(new BasicStroke(2f));
-        g2.drawRoundRect(x, y, GEN_SIZE, GEN_SIZE, 6, 6);
+        g2.drawRoundRect(x, y, LineLayout.GEN_SIZE, LineLayout.GEN_SIZE, 6, 6);
 
         // 内部脉动块：空闲时呼吸，供给带上排队越多越亮
-        boolean working = f.supplyItems.size() >= 2;
+        boolean working = f.supplyBelt.backlog() >= 2;
         double pulse = working ? 0.85 : 0.35 + 0.35 * Math.sin(animTime / 420.0 + f.trunk.x);
         g2.setColor(new Color(f.color.getRed(), f.color.getGreen(), f.color.getBlue(),
                 (int) (255 * Math.min(1, pulse))));
-        g2.fillRoundRect(x + 18, y + 24, GEN_SIZE - 36, GEN_SIZE - 40, 4, 4);
+        g2.fillRoundRect(x + 18, y + 24, LineLayout.GEN_SIZE - 36, LineLayout.GEN_SIZE - 40, 4, 4);
 
         // 指示灯
         g2.setColor(working ? BUSY_RED : f.dark);
@@ -1841,11 +1713,11 @@ public class GameCanvas extends JPanel {
         for (Station f : stations) {
             if (f.cycleStart <= 0) {
                 // 空闲：机械臂停在待机位待命
-                drawArmLink(g2, f.armBase.x, f.armBase.y, f.home.x, f.home.y, ARM_L1, ARM_L2, 0);
+                drawArmLink(g2, f.armBase.x, f.armBase.y, f.home.x, f.home.y, LineLayout.ARM_L1, LineLayout.ARM_L2, 0);
                 continue;
             }
             double grip = f.poseGrip ? 1 : 0;
-            drawArmLink(g2, f.armBase.x, f.armBase.y, f.poseX, f.poseY, ARM_L1, ARM_L2, grip);
+            drawArmLink(g2, f.armBase.x, f.armBase.y, f.poseX, f.poseY, LineLayout.ARM_L1, LineLayout.ARM_L2, grip);
             // 取料工位：夹爪里夹着原料块，料块在机器内部时不可见
             if (f.poseBlock && !f.poseBlockHidden) {
                 drawHeaderBlock(g2, f.poseX, f.poseY, f);
@@ -1858,16 +1730,11 @@ public class GameCanvas extends JPanel {
      */
     private double layerOffset(DataPacket packet, String layer) {
         Set<String> layers = packet != null ? layersOf(packet) : new LinkedHashSet<>();
-        int index = 0;
-        for (String l : LAYER_ORDER) {
-            if (l.equals(layer)) {
-                break;
-            }
-            if (layers.contains(l)) {
-                index++;
-            }
+        int index = Material.slotIndex(layers, layer);
+        if (index < 0) {
+            index = 0;
         }
-        return PAYLOAD_W / 2.0 + HEAD_W * index + HEAD_W / 2.0;
+        return LineLayout.PAYLOAD_W / 2.0 + LineLayout.HEAD_W * index + LineLayout.HEAD_W / 2.0;
     }
 
     /** 工件已经离开工位时的兜底：直接补上/拆掉这一层协议头 */
@@ -2030,38 +1897,38 @@ public class GameCanvas extends JPanel {
 
             // 净荷（居中）
             Color color = getPacketColor(packet);
-            int py = cy - PAYLOAD_H / 2;
+            int py = cy - LineLayout.PAYLOAD_H / 2;
             g2.setColor(color);
-            g2.fillRoundRect(cx - PAYLOAD_W / 2, py, PAYLOAD_W, PAYLOAD_H, 4, 4);
+            g2.fillRoundRect(cx - LineLayout.PAYLOAD_W / 2, py, LineLayout.PAYLOAD_W, LineLayout.PAYLOAD_H, 4, 4);
             g2.setColor(color.darker());
             g2.setStroke(new BasicStroke(1.5f));
-            g2.drawRoundRect(cx - PAYLOAD_W / 2, py, PAYLOAD_W, PAYLOAD_H, 4, 4);
+            g2.drawRoundRect(cx - LineLayout.PAYLOAD_W / 2, py, LineLayout.PAYLOAD_W, LineLayout.PAYLOAD_H, 4, 4);
             g2.setColor(new Color(255, 255, 255, 120));
-            g2.fillRoundRect(cx - PAYLOAD_W / 2 + 6, py + 4, PAYLOAD_W - 12, 9, 3, 3);
+            g2.fillRoundRect(cx - LineLayout.PAYLOAD_W / 2 + 6, py + 4, LineLayout.PAYLOAD_W - 12, 9, 3, 3);
 
-            // 协议头块（从净荷右侧依次叠放：TCP → IP → ETH）
-            int hx = cx + PAYLOAD_W / 2;
-            for (String layer : LAYER_ORDER) {
+            // 协议头块（从净荷右侧依次叠放：传输层 → IP → ETH）
+            int hx = cx + LineLayout.PAYLOAD_W / 2;
+            for (String layer : Material.LAYER_ORDER) {
                 if (!layers.contains(layer)) {
                     continue;
                 }
                 Color lc = colorOfLayer(layer);
                 g2.setColor(lc);
-                g2.fillRect(hx, py, HEAD_W, PAYLOAD_H);
+                g2.fillRect(hx, py, LineLayout.HEAD_W, LineLayout.PAYLOAD_H);
                 g2.setColor(darkOfLayer(layer));
                 g2.setStroke(new BasicStroke(1.2f));
-                g2.drawRect(hx, py, HEAD_W, PAYLOAD_H);
+                g2.drawRect(hx, py, LineLayout.HEAD_W, LineLayout.PAYLOAD_H);
                 g2.setColor(new Color(255, 255, 255, 110));
-                g2.fillRect(hx + 3, py + 4, HEAD_W - 6, 6);
-                hx += HEAD_W;
+                g2.fillRect(hx + 3, py + 4, LineLayout.HEAD_W - 6, 6);
+                hx += LineLayout.HEAD_W;
             }
 
             // 回程件用蓝色描边区分
             if (packet.isReturnTrip()) {
                 g2.setColor(new Color(0x2E, 0x86, 0xC1));
                 g2.setStroke(new BasicStroke(1.8f));
-                g2.drawRoundRect(cx - PAYLOAD_W / 2 - 3, py - 3,
-                        PAYLOAD_W + (hx - cx - PAYLOAD_W / 2) + 6, PAYLOAD_H + 6, 6, 6);
+                g2.drawRoundRect(cx - LineLayout.PAYLOAD_W / 2 - 3, py - 3,
+                        LineLayout.PAYLOAD_W + (hx - cx - LineLayout.PAYLOAD_W / 2) + 6, LineLayout.PAYLOAD_H + 6, 6, 6);
             }
 
             drawPacketLabel(g2, packet, cx, cy);
@@ -2087,14 +1954,15 @@ public class GameCanvas extends JPanel {
         // 已经走过封装工位的，头部直接算装上了。
         // 注意：工件一抵达封装工位阶段号就会 +1，所以这里要用「已经离开该工位」的判断，
         // 否则头部会在机械臂动手之前就凭空出现。
+        // 传输层头按运行模式区分：TCP 模式记 TCP 头，UDP 模式记 UDP 头。
         if (packet.isHasTcp() && stage > 14) {
-            layers.add("TCP");
+            layers.add(Material.transportOf(packet.isUseUdp()));
         }
         if (packet.isHasIp() && stage > 15) {
-            layers.add("IP");
+            layers.add(Material.IP);
         }
         if (packet.isHasEther() && stage > 20) {
-            layers.add("ETH");
+            layers.add(Material.ETH);
         }
         packetLayers.put(packet.getCartId(), layers);
         return layers;
@@ -2150,10 +2018,10 @@ public class GameCanvas extends JPanel {
     private void drawLegend(Graphics2D g2) {
         // 图例垫一层半透明底板，免得和厂区里的机械臂叠在一起看不清
         g2.setColor(new Color(255, 255, 255, 242));
-        g2.fillRoundRect(8, 8, 470, 184, 12, 12);
+        g2.fillRoundRect(8, 8, 470, 202, 12, 12);
         g2.setColor(new Color(0xD5, 0xDD, 0xE1));
         g2.setStroke(new BasicStroke(1f));
-        g2.drawRoundRect(8, 8, 470, 184, 12, 12);
+        g2.drawRoundRect(8, 8, 470, 202, 12, 12);
 
         g2.setFont(new Font("微软雅黑", Font.PLAIN, 11));
         int x = 16;
@@ -2180,14 +2048,15 @@ public class GameCanvas extends JPanel {
         g2.drawString("组装产线（节点在传送带外侧，每个节点都有机械臂）", bx, by);
         by += 18;
         drawLegendItem(g2, bx, by, TCP_COLOR, "TCP 头（蓝色）");
-        drawLegendItem(g2, bx, by + 16, IP_COLOR, "IP 头（绿色）");
-        drawLegendItem(g2, bx, by + 32, ETH_COLOR, "ETH 头（紫色）");
-        by += 54;
+        drawLegendItem(g2, bx, by + 16, UDP_COLOR, "UDP 头（粉色）");
+        drawLegendItem(g2, bx, by + 32, IP_COLOR, "IP 头（绿色）");
+        drawLegendItem(g2, bx, by + 48, ETH_COLOR, "ETH 头（紫色）");
+        by += 70;
         g2.setColor(new Color(0x55, 0x5F, 0x66));
         g2.drawString("每种料一条供给带 C1，机械臂抓料进组装机", bx, by);
         g2.drawString("加工完成后再由机械臂送上主干 C2，抓不过来就在带上排队", bx, by + 16);
         g2.drawString("通用机械臂：数据过每个节点都要被抓进机器加工一遍", bx, by + 32);
-        g2.drawString("机器上的牌子 = 这台设备需要的原料（工件 / TCP / IP / ETH）", bx, by + 48);
+        g2.drawString("机器上的牌子 = 这台设备需要的原料（工件 / TCP / UDP / IP / ETH）", bx, by + 48);
         g2.setColor(BELT_TOP_RET);
         g2.drawString("回程带 C3 也是单向的：响应报文顺着回程带返回上游", bx, by + 64);
         g2.setColor(BUSY_ORANGE);

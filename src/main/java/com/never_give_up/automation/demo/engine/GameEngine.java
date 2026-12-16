@@ -114,6 +114,8 @@ public class GameEngine {
 
     public DataPacket createDataPacket(double x, double y, String type, int seq) {
         DataPacket packet = new DataPacket(x, y, type, seq, factoryManager);
+        // 传输层模式（TCP / UDP）跟着引擎走：报文身上的协议头要靠它认层
+        packet.setUseUdp(useUdp);
 
         // ========== 关键：设置外部引用 ==========
         if (callback != null) {

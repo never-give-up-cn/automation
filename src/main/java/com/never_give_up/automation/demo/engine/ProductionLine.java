@@ -40,18 +40,28 @@ public class ProductionLine {
 
     /** 一段传送带：由若干折点组成，方向为 from → to */
     public static class Belt {
-        private final List<Point> points;
-        private final String fromTag;
-        private final String toTag;
-        private final boolean forward;
-        /** 这条带子上运的物料：一条带子只运一种物料 */
-        private final String material;
+        /** 传送带的种类 */
+        public enum Kind {
+            /** 主干带 C2：运工件本体 */
+            TRUNK,
+            /** 回程带 C3：运响应报文，单向送回上游 */
+            RETURN,
+            /** 供给带 C1：运一种协议头原料 */
+            SUPPLY
+        }
 
-        Belt(List<Point> points, String fromTag, String toTag, boolean forward, String material) {
+        protected final List<Point> points;
+        protected final String fromTag;
+        protected final String toTag;
+        protected final Kind kind;
+        /** 这条带子上运的物料：一条带子只运一种物料 */
+        protected String material;
+
+        protected Belt(List<Point> points, String fromTag, String toTag, Kind kind, String material) {
             this.points = points;
             this.fromTag = fromTag;
             this.toTag = toTag;
-            this.forward = forward;
+            this.kind = kind;
             this.material = material;
         }
 
@@ -72,14 +82,24 @@ public class ProductionLine {
             return material;
         }
 
+        /** 传送带的种类 */
+        public Kind getKind() {
+            return kind;
+        }
+
         /** 是否是正向（去程）传送带 */
         public boolean isForward() {
-            return forward;
+            return kind != Kind.RETURN;
         }
 
         /** 是否是回程传送带：回程带错开一条车道，单向地把响应报文送回上游 */
         public boolean isReturn() {
-            return !forward;
+            return kind == Kind.RETURN;
+        }
+
+        /** 是否是供给传送带：一条带子只运输一种协议头原料 */
+        public boolean isSupply() {
+            return kind == Kind.SUPPLY;
         }
 
         /** 传送带总长（像素） */
@@ -107,6 +127,8 @@ public class ProductionLine {
     private final List<List<String>> chains = new ArrayList<>();
     /** 所有传送带段，供画布绘制 */
     private final List<Belt> belts = new ArrayList<>();
+    /** 供给传送带 C1：工位标签 → 供给带。一条带子只运一种物料 */
+    private final Map<String, SupplyBelt> supplyBelts = new LinkedHashMap<>();
     /** 有向图：起点 → 终点 → 传送带。传送带是单向的，路由只能顺着箭头走 */
     private final Map<String, Map<String, Belt>> lanes = new LinkedHashMap<>();
 
@@ -115,6 +137,7 @@ public class ProductionLine {
         buildChains();
         buildTree();
         buildBelts();
+        buildSupplyBelts();
     }
 
     // ===================== 拓扑构建 =====================
@@ -182,7 +205,9 @@ public class ProductionLine {
         }
         // 回程带用的是去程带的同一条走线，只是整条折线反过来、并错开一条车道
         List<Point> pts = forward ? segment(a, b) : returnLane(segment(b, a), toTag);
-        Belt belt = new Belt(pts, fromTag, toTag, forward, Material.PAYLOAD);
+        // 主干带走工件本体，回程带走响应报文，两者都是「工件」
+        Belt belt = new Belt(pts, fromTag, toTag,
+                forward ? Belt.Kind.TRUNK : Belt.Kind.RETURN, Material.PAYLOAD);
         belts.add(belt);
         lanes.computeIfAbsent(fromTag, k -> new LinkedHashMap<>()).put(toTag, belt);
     }
@@ -319,6 +344,72 @@ public class ProductionLine {
     }
 
     // ===================== 对外接口 =====================
+
+    /**
+     * 给每个封装工位装一条专属供给带 C1。
+     * <p>供给带是产线的一部分：一条带子只运一种物料，物料就是这台设备要的协议头。</p>
+     */
+    private void buildSupplyBelts() {
+        for (HeaderStations.Def def : HeaderStations.sealStations(false)) {
+            supplyBeltFor(def.tag, def.layer);
+        }
+    }
+
+    /**
+     * 运行模式在 TCP / UDP 之间切换后，传输层的封装工位要换协议头，
+     * 它的供给带也跟着换物料（一条带子只运一种物料）。
+     */
+    public void refreshTransportLayer(boolean useUdp) {
+        String transport = Material.transportOf(useUdp);
+        for (HeaderStations.Def def : HeaderStations.sealStations(useUdp)) {
+            if (Material.isTransport(def.layer)) {
+                supplyBeltFor(def.tag, transport);
+            }
+        }
+    }
+
+    /**
+     * 取（必要时创建）某个工位的专属供给带 C1。
+     * <p>一条带子只运一种物料：物料换了就把带上的料清掉重新生产。</p>
+     *
+     * @param stationTag 工位标签
+     * @param material   这条带子运的物料（一种协议头）
+     * @return 供给带；工位不在产线上时返回 null
+     */
+    public SupplyBelt supplyBeltFor(String stationTag, String material) {
+        if (stationTag == null || material == null) {
+            return null;
+        }
+        SupplyBelt belt = supplyBelts.get(stationTag);
+        if (belt == null) {
+            Point trunk = positions.get(stationTag);
+            if (trunk == null) {
+                return null;
+            }
+            belt = new SupplyBelt(stationTag, material, trunk);
+            supplyBelts.put(stationTag, belt);
+        } else if (!belt.getMaterial().equals(material)) {
+            belt.setMaterial(material);
+        }
+        return belt;
+    }
+
+    /** 某个工位的供给带（没有就返回 null） */
+    public SupplyBelt getSupplyBelt(String stationTag) {
+        return supplyBelts.get(stationTag);
+    }
+
+    /** 产线上全部供给带 */
+    public List<SupplyBelt> getSupplyBelts() {
+        return new ArrayList<>(supplyBelts.values());
+    }
+
+    /** 产线上全部传送带（主干 + 回程 + 供给），每条都只运一种物料 */
+    public List<Belt> getAllBelts() {
+        List<Belt> all = new ArrayList<>(belts);
+        all.addAll(supplyBelts.values());
+        return all;
+    }
 
     public List<Belt> getBelts() {
         return belts;
